@@ -20,7 +20,7 @@ footer{border-top:1px solid var(--line);padding:24px 20px 64px;font:14px "Helvet
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:20px;font:14px "Helvetica Neue",Arial,sans-serif;opacity:0;transition:opacity .2s;pointer-events:none}#toast.on{opacity:1}
 .fn{color:var(--red);text-decoration:none;padding:0 3px}.fn:hover{text-decoration:underline}.nb{min-height:32px;font-size:13px;padding:0 10px;margin-left:6px;vertical-align:middle}.hl{background:light-dark(#fff3b0,#3a3410);transition:background .3s}
 .hd{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}.sf{flex:0 1 340px;min-width:220px}.sf input{width:100%;font:16px "Helvetica Neue",Arial,sans-serif;min-height:44px;padding:0 14px;border-radius:22px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}.sf input:focus-visible{outline:3px solid var(--red);outline-offset:1px}.sf input::placeholder{color:var(--mut);opacity:.8}
-.rhead{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin:0 0 8px}.rhead h3{margin:0;font-size:20px}.rhead button{min-height:36px;font-size:14px;padding:0 12px}.rlist .card{border-top:1px solid var(--line)}.rd{font:13px "Helvetica Neue",Arial,sans-serif;color:var(--mut);margin-top:6px}
+.rhead{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap;margin:0 0 8px}.rhead h3{margin:0;font-size:20px}.rhead button{min-height:36px;font-size:14px;padding:0 12px}.rlist .card{border-top:1px solid var(--line)}mark{background:light-dark(#ffe58a,#5a4a00);color:inherit;border-radius:2px;padding:0 1px}.snip{color:var(--ink)!important}#sort{font:15px "Helvetica Neue",Arial,sans-serif;min-height:36px;margin-left:6px;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:0 6px}.rd{font:13px "Helvetica Neue",Arial,sans-serif;color:var(--mut);margin-top:6px}
 @media(prefers-reduced-motion:reduce){#toast{transition:none}}
 main.home{max-width:1060px;padding-left:20px;padding-right:20px}.home .lead{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:32px;align-items:start;padding-bottom:22px;margin-bottom:4px}
 .home .lead h2{font-size:clamp(24px,2.6vw,32px);line-height:1.12;margin:6px 0 10px;max-width:28ch}.home .lead .dek{max-width:60ch;margin-bottom:14px;font-size:17px}
@@ -111,7 +111,45 @@ function search(idx,q){
   res.sort((p,q)=>q.score-p.score||(q.a.edition>p.a.edition?1:-1));
   return {results:res.map(r=>r.a),dateOnly:!qs.length&&ranges.length>0,ranges};
 }
-return {prep,search};
+// matcher for highlighting: query words (prefix) and years inside the date ranges
+function matcher(q){
+  const {ranges,rest}=dates(q); const qs=words(rest).map(stem).filter(w=>w.length>=2);
+  return {qs,ranges,test(tok){const t=norm(tok).trim();if(!t)return false;
+    if(/^\d{4}$/.test(t)&&ranges.some(([f,to])=>t>=f.slice(0,4)&&t<=to.slice(0,4)))return true;
+    const st=stem(t);return qs.some(w=>st===w||(w.length>=3&&t.startsWith(w)))}};
+}
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function markHTML(text,m){return String(text).split(/([A-Za-z0-9À-ɏ'’]+)/).map((p,i)=>i%2&&m.test(p)?'<mark>'+esc(p)+'</mark>':esc(p)).join('')}
+// best sentence from the story (or the notes) that shows why it matched
+function snippet(a,q){
+  const m=matcher(q); if(!m.qs.length&&!m.ranges.length)return '';
+  const plain=(a.body||[]).join(' ').replace(/\s*\{\d+\}/g,'');
+  const sents=plain.match(/[^.!?]+[.!?]+["”’)]*\s*/g)||[plain];
+  let best=null,bs=0;
+  for(const s of sents){const hits=new Set();s.split(/[^A-Za-z0-9À-ɏ'’]+/).forEach(t=>{if(m.test(t))hits.add(norm(t).trim())});if(hits.size>bs){bs=hits.size;best=s}}
+  if(!best){for(const n of a.notes||[]){if(n.text.split(/[^A-Za-z0-9]+/).some(t=>m.test(t))){best='Source: '+n.text;break}}}
+  if(!best)return '';
+  best=best.trim(); if(best.length>300){const i=best.search(/\S/);best=best.slice(0,300).replace(/\s\S*$/,'')+'…'}
+  return markHTML(best,m);
+}
+// mark matches inside an element's text (article view); returns first mark
+function markIn(el,q){
+  const m=matcher(q); if(!m.qs.length&&!m.ranges.length)return null;
+  const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT,{acceptNode:n=>n.parentNode.closest('sup,button,mark,script')?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT});
+  const nodes=[];while(walk.nextNode())nodes.push(walk.currentNode);
+  let first=null;
+  for(const n of nodes){const html=markHTML(n.nodeValue,m);if(html.includes('<mark>')){const span=document.createElement('span');span.innerHTML=html;first=first||span.querySelector('mark');n.replaceWith(...span.childNodes)}}
+  return first;
+}
+// story date: era year or the earliest date the article cites
+const storyDate=a=>{const d=artDates(a).filter(x=>!(a.era&&x===a.era+'-07-01')).sort()[0];return (a.era&&/^\d{4}$/.test(a.era)?a.era+'-07-01':'')||d||a.edition};
+function sortBy(list,how){const L=list.slice();
+  if(how==='new')L.sort((x,y)=>(y.edition||'').localeCompare(x.edition||''));
+  else if(how==='old')L.sort((x,y)=>(x.edition||'').localeCompare(y.edition||''));
+  else if(how==='hist-old')L.sort((x,y)=>storyDate(x).localeCompare(storyDate(y)));
+  else if(how==='hist-new')L.sort((x,y)=>storyDate(y).localeCompare(storyDate(x)));
+  return L}
+return {prep,search,snippet,markIn,sortBy};
 })();
 
 {
@@ -119,14 +157,17 @@ const main=document.querySelector('main.home'), home=main.innerHTML, q=document.
 const E=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let IDX=null;
 const load=()=>IDX?Promise.resolve(IDX):fetch('search.json').then(r=>r.json()).then(d=>IDX=NS.prep(d.articles));
+let SORT='best';
+const SORTS=[['best','Best match'],['hist-old','Story date, oldest first'],['hist-new','Story date, newest first'],['new','Published, newest first'],['old','Published, oldest first']];
 function show(text){
   if(!text.trim()){main.innerHTML=home;return}
   load().then(idx=>{
-    const r=NS.search(idx,text), n=r.results.length;
-    main.innerHTML=`<div class="rhead"><h3>${n?n+' article'+(n>1?'s':''):'No articles'} for “${E(text)}”</h3><button type="button" id="clr">Show all articles</button></div>`+
-      (n?'<div class="grid rlist">'+r.results.map(a=>`<a class="card" href="${E(a.id)}"><div class="top"><div class="sec">${E(a.section)}</div><div class="yr" aria-hidden="true">${E(a.era||'')}</div></div><h4>${E(a.headline)}</h4><p>${E(a.dek)}</p><div class="rd">${E(a.date_label)}</div></a>`).join('')+'</div>'
+    const r=NS.search(idx,text), list=SORT==='best'?r.results:NS.sortBy(r.results,SORT), n=list.length;
+    main.innerHTML=`<div class="rhead"><h3>${n?n+' article'+(n>1?'s':''):'No articles'} for “${E(text)}”</h3><label class="rd">Sort <select id="sort" aria-label="Sort results">${SORTS.map(([v,t])=>`<option value="${v}"${v===SORT?' selected':''}>${t}</option>`).join('')}</select></label><button type="button" id="clr">Show all articles</button></div>`+
+      (n?'<div class="grid rlist">'+list.map(a=>{const sn=NS.snippet(a,text);return `<a class="card" href="${E(a.id)}?q=${encodeURIComponent(text)}"><div class="top"><div class="sec">${E(a.section)}</div><div class="yr" aria-hidden="true">${E(a.era||'')}</div></div><h4>${E(a.headline)}</h4>${sn?`<p class="snip">${sn}</p>`:`<p>${E(a.dek)}</p>`}<div class="rd">${E(a.date_label)}</div></a>`}).join('')+'</div>'
         :'<p class="rd">Try a town or parish name, a person, a topic, or a date such as 1949, December 1976 or Dec. 9, 1949.</p>');
     document.getElementById('clr').onclick=()=>{q.value='';history.replaceState(null,'','./');show('')};
+    const so=document.getElementById('sort');if(so)so.onchange=()=>{SORT=so.value;show(text)};
   }).catch(()=>{main.innerHTML='<p>Search could not load. Please try again.</p>'});
 }
 let tm;q.addEventListener('input',()=>{clearTimeout(tm);tm=setTimeout(()=>{history.replaceState(null,'',q.value.trim()?'?q='+encodeURIComponent(q.value.trim()):'./');show(q.value)},250)});
